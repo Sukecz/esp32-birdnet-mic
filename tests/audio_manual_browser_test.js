@@ -9,7 +9,7 @@ const assets=require('./ui_assets');
   const fixture=JSON.parse(fs.readFileSync('tests/fixtures/ui-state.json'));
   fixture.audio_status.s3_board_supported=true;fixture.audio_status.s3_board=0;
   fixture.audio_status.noise={mode:0,floor_db:12,adapt_s:15,active:false,learn_pct:0,cpu_pct:0,cpu_peak_pct:0,est_reduction_db:0};
-  const writes=[],errors=[];let fail=false,graphFail=false,graphReads=0;
+  const writes=[],errors=[];let fail=false,graphFail=false,graphReads=0,thermalRestartFails=true;
   const page=await browser.newPage({viewport:{width,height:1000}});page.on('pageerror',e=>errors.push(e.message));
   await page.route('http://auto.test/**',route=>{
    const path=new URL(route.request().url()).pathname;
@@ -23,6 +23,13 @@ const assets=require('./ui_assets');
     if(path==='/api/settings/microphone')fixture.audio_status.mic_format=Number(v.format);
     if(path==='/api/set'&&v.key==='hp_cutoff')fixture.audio_status.hp_cutoff_hz=Number(v.value);
     if(path==='/api/set'&&v.key==='hp_enable')fixture.audio_status.hp_enable=v.value==='on';
+    if(path==='/api/thermal/clear'){
+     if(thermalRestartFails){
+      fixture.thermal.capture_restart_failed=true;
+      return route.fulfill({json:{ok:false,error:'capture_restart_failed'}});
+     }
+     Object.assign(fixture.thermal,{notice:false,latched_persist:false,can_acknowledge:false,capture_restart_failed:false});
+    }
     return route.fulfill({json:{ok:true}});
    }
    if(path==='/api/microphone_profile')return route.fulfill({json:{ok:true,mic_format:Number(new URL(route.request().url()).searchParams.get('format')),sample_rate:48000,gain:1.5,buffer_size:512,i2s_shift:12,hp_enable:true,hp_cutoff_hz:500,cpu_mhz:0,board:'XIAO ESP32-S3 Sense'}});
@@ -133,6 +140,24 @@ const assets=require('./ui_assets');
   const thermal=await page.locator('#sel_cpu').evaluate(e=>({separate:e.closest('table')!==document.getElementById('sel_oh_enable').closest('table'),font:getComputedStyle(e).fontSize,reference:getComputedStyle(document.getElementById('sel_oh_enable')).fontSize,heading:getComputedStyle(document.querySelector('#thermalsec>h3')).fontSize,headingReference:getComputedStyle(document.querySelector('#networksec h3')).fontSize}));
   assert(thermal.separate);assert.equal(thermal.font,thermal.reference);assert.equal(thermal.heading,thermal.headingReference);
   if(packed)await page.locator('#thermalsec').screenshot({path:`tmp/qualification/manual-ui/performance-${width}-${theme}.png`});
+  Object.assign(fixture.thermal,{protection_enabled:true,notice:true,latched_persist:true,auto_resume_pending:false,can_acknowledge:false,cool_remaining_sec:1});
+  await page.evaluate(()=>refreshAll());
+  const acknowledge=page.locator('#btn_thermal_notice_ack'),detail=page.locator('#thermal_notice_detail');
+  assert(await acknowledge.isDisabled());assert.match(await detail.textContent(),/0:01/);
+  Object.assign(fixture.thermal,{can_acknowledge:true,cool_remaining_sec:0});
+  await page.evaluate(()=>refreshAll());
+  const feedback=page.waitForEvent('dialog');
+  const click=acknowledge.click();
+  const dialog=await feedback;
+  assert.match(dialog.message(),/Audio could not restart/);
+  await dialog.accept();await click;
+  await page.waitForFunction(()=>document.querySelector('#therm_status').textContent==='Audio restart failed');
+  assert.match(await detail.textContent(),/Cooling complete/);
+  assert(await acknowledge.isEnabled());
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  thermalRestartFails=false;await acknowledge.click();
+  await page.locator('#thermal_notice').waitFor({state:'hidden'});
+  assert.equal(writes.filter(w=>w.path==='/api/thermal/clear').length,2);
   assert.deepEqual(errors,[]);results.push({packed,width,theme,styles,thermal});await page.close();
  }
  fs.writeFileSync('tmp/qualification/manual-ui/results.json',JSON.stringify(results,null,2));

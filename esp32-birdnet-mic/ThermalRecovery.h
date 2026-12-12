@@ -2,6 +2,10 @@
 #include <stdint.h>
 #include <math.h>
 
+enum class ThermalAcknowledgeResult {
+    Acknowledged, NoNotice, CoolingRequired, UpdateInProgress, CaptureRestartFailed
+};
+
 // Persist only events/state transitions, never the five-second sensor samples.
 struct ThermalRecoveryState {
     uint32_t magic = 0x54485232; // THR2: ten-degree cooling margin, same layout.
@@ -41,6 +45,7 @@ public:
         if (state.latched) state.notice = 1;
         if (state.count >= 3 || state.emergency) state.manualBlocked = 1;
         for (uint8_t i = 0; i < 3; ++i) seenAtSec[i] = uptimeSec;
+        restartFailed = false;
         resetCooling(); // Reboot always requires a fresh five-minute cooldown.
     }
 
@@ -78,6 +83,7 @@ public:
         state.manualBlocked = state.manualBlocked || state.count >= 3 || emergency;
         state.resumePending = wasRunning;
         state.coolLimitC = limitC - COOL_MARGIN_C;
+        restartFailed = false;
         resetCooling();
     }
 
@@ -111,12 +117,23 @@ public:
     }
 
     bool canResume(uint32_t nowMs, bool enabled, bool protection, bool scheduleAllowed) const {
-        return autoPending(enabled, protection) && scheduleAllowed && cooled(nowMs);
+        return autoPending(enabled, protection) && scheduleAllowed && cooled(nowMs) &&
+               (!restartFailed || uint32_t(nowMs - lastRestartFailureMs) >= COOL_MS);
     }
+
+    void noteRestartFailure(uint32_t nowMs) {
+        // Back off automatic attempts without losing verified cooling. A manual
+        // acknowledgement can still retry as soon as the device is cool.
+        lastRestartFailureMs = nowMs;
+        restartFailed = true;
+    }
+
+    bool captureRestartFailed() const { return restartFailed; }
 
     void resume() {
         state.latched = state.resumePending = 0;
         state.resumed = 1;
+        restartFailed = false;
         resetCooling();
     }
 
@@ -133,12 +150,13 @@ public:
             for (uint8_t i = 0; i < 3; ++i) state.tripEpoch[i] = 0;
         }
         state.notice = state.resumed = 0;
+        restartFailed = false;
         resetCooling();
         return true;
     }
 
 private:
     uint64_t seenAtSec[3] = {};
-    uint32_t coolSinceMs = 0, lastSampleMs = 0;
-    bool cooling = false;
+    uint32_t coolSinceMs = 0, lastSampleMs = 0, lastRestartFailureMs = 0;
+    bool cooling = false, restartFailed = false;
 };

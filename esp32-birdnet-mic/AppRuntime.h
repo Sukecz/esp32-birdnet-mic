@@ -92,7 +92,7 @@ extern bool lastTemperatureValid;
 extern bool overheatLatched;
 extern bool overheatAutoResumeEnabled;
 extern ThermalRecovery thermalRecovery;
-extern bool acknowledgeThermalShutdown();
+extern ThermalAcknowledgeResult acknowledgeThermalShutdown();
 extern void cancelThermalResume();
 extern void beginOtaUpdate();
 extern void endOtaUpdate(bool installed);

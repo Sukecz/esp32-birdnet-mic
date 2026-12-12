@@ -477,6 +477,7 @@ static void httpThermal() {
     json += "\"cool_limit_c\":" + String(overheatLatched ? thermalRecovery.state.coolLimitC : overheatShutdownC - ThermalRecovery::COOL_MARGIN_C, 1) + ",";
     json += "\"cool_remaining_sec\":" + String(thermalRecovery.remainingSec(millis())) + ",";
     json += "\"can_acknowledge\":" + String((thermalRecovery.state.notice && thermalRecovery.canAcknowledge(millis(), overheatProtectionEnabled))?"true":"false") + ",";
+    json += "\"capture_restart_failed\":" + String(thermalRecovery.captureRestartFailed()?"true":"false") + ",";
     json += "\"schedule_allowed\":" + String((recording::mode() || isStreamScheduleAllowedNow(nullptr))?"true":"false") + ",";
     json += "\"manual_restart\":" + String(manualRequired?"true":"false");
     json += "}";
@@ -486,16 +487,24 @@ static void httpThermal() {
 static void httpThermalClear() {
     if (!requireMutationAuth()) return;
 
-    if (!thermalRecovery.state.notice) {
+    switch (acknowledgeThermalShutdown()) {
+    case ThermalAcknowledgeResult::NoNotice:
         apiSendJSON(F("{\"ok\":false,\"error\":\"no_thermal_notice\"}"));
         return;
-    }
-    if (!acknowledgeThermalShutdown()) {
+    case ThermalAcknowledgeResult::CoolingRequired:
         apiSendJSON(F("{\"ok\":false,\"error\":\"cooling_required\"}"));
         return;
+    case ThermalAcknowledgeResult::UpdateInProgress:
+        apiSendJSON(F("{\"ok\":false,\"error\":\"ota_in_progress\"}"));
+        return;
+    case ThermalAcknowledgeResult::CaptureRestartFailed:
+        apiSendJSON(F("{\"ok\":false,\"error\":\"capture_restart_failed\"}"));
+        return;
+    case ThermalAcknowledgeResult::Acknowledged:
+        webui_pushLog(F("UI action: thermal_acknowledge"));
+        apiSendJSON(F("{\"ok\":true}"));
+        return;
     }
-    webui_pushLog(F("UI action: thermal_acknowledge"));
-    apiSendJSON(F("{\"ok\":true}"));
 }
 
 static void httpLogs() {

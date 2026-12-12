@@ -59,7 +59,8 @@ int recordingResumes=0;
 bool resumeRecordingAfterCooling(){++recordingResumes;recording::active=true;recording::pending=false;return true;}
 int capturePauses = 0;
 void pauseAudioCapture() { captureRunning = false; ++capturePauses; }
-bool setup_i2s_driver() { captureRunning = restartOk; return restartOk; }
+int restartAttempts = 0;
+bool setup_i2s_driver() { ++restartAttempts; captureRunning = restartOk; return restartOk; }
 bool lastTemperatureValid = true, rtspServerEnabled = true, scheduleAllowed = true;
 uint8_t overheatConsecutiveSamples = 0;
 unsigned long overheatTriggeredAt = 0;
@@ -91,7 +92,8 @@ bool isStreamScheduleAllowedNow() { return scheduleAllowed; }
 '''
         for signature in ['static bool isTemperatureValid(float temp)',
                           'static void persistOverheatNote()', 'void cancelThermalResume()',
-                          'bool acknowledgeThermalShutdown()', 'void recordOverheatTrip(float temp)',
+                          'static bool restartThermalCapture()', 'ThermalAcknowledgeResult acknowledgeThermalShutdown()',
+                          'void recordOverheatTrip(float temp)',
                           'void checkTemperature()']:
             code += function(signature) + '\n'
         code += r'''
@@ -99,6 +101,8 @@ void sample(float temp) { nowMs += 5000; temperature = temp; checkTemperature();
 void cooldown() { for (unsigned i = 0; i < 61; ++i) sample(70); }
 void trip() { sample(81); sample(81); sample(81); }
 int main() {
+    using Result = ThermalAcknowledgeResult;
+    assert(acknowledgeThermalShutdown() == Result::NoNotice);
     sample(NAN); sample(INFINITY); sample(131);
     assert(!overheatLatched && stops == 0); // Invalid sensor values cannot trip protection.
     sample(40);
@@ -108,7 +112,7 @@ int main() {
     assert(overheatLatched && !rtspServerEnabled && stops == 1);
     assert(!captureRunning && capturePauses == 1);
     assert(flash.latched && flash.count == 1);
-    assert(!acknowledgeThermalShutdown());
+    assert(acknowledgeThermalShutdown() == Result::CoolingRequired);
     sample(81); sample(81); // Still hot while latched: one event only.
     assert(thermalRecovery.state.count == 1);
     auto reason = overheatLastReason;
@@ -118,7 +122,7 @@ int main() {
     assert(!overheatLatched && rtspServerEnabled && starts == 1);
     assert(captureRunning);
     assert(flash.notice && flash.resumed && flash.count == 1);
-    assert(acknowledgeThermalShutdown());
+    assert(acknowledgeThermalShutdown() == Result::Acknowledged);
     assert(!flash.notice && flash.count == 1 && overheatLastReason == reason);
     trip(); cooldown();
     assert(starts == 2 && flash.count == 2 && !overheatLatched);
@@ -126,24 +130,24 @@ int main() {
     assert(overheatLatched && flash.manualBlocked && flash.count == 3 && starts == 2);
     // Persist/reload real saved state: blocks remain, cooling starts anew.
     thermalRecovery.restore(flash, true, 0);
-    assert(!acknowledgeThermalShutdown());
+    assert(acknowledgeThermalShutdown() == Result::CoolingRequired);
     scheduleAllowed = false;
     cooldown();
-    assert(acknowledgeThermalShutdown());
+    assert(acknowledgeThermalShutdown() == Result::Acknowledged);
     assert(!overheatLatched && !rtspServerEnabled && starts == 2 && flash.count == 0);
     // Manual stop while waiting cancels automatic restoration.
     scheduleAllowed = true; rtspServerEnabled = true;
     trip(); cancelThermalResume(); cooldown();
     assert(overheatLatched && !flash.resumePending && starts == 2);
-    assert(acknowledgeThermalShutdown() && starts == 3);
+    assert(acknowledgeThermalShutdown() == Result::Acknowledged && starts == 3);
     // Emergency heating after an ordinary trip escalates that same event.
     trip(); sample(90); cooldown();
     assert(overheatLatched && flash.emergency && flash.count == 1 && starts == 3);
-    assert(acknowledgeThermalShutdown());
+    assert(acknowledgeThermalShutdown() == Result::Acknowledged);
     // Emergency first sample also shuts down immediately.
     sample(90);
     assert(overheatLatched && flash.emergency && !rtspServerEnabled);
-    cooldown(); assert(acknowledgeThermalShutdown());
+    cooldown(); assert(acknowledgeThermalShutdown() == Result::Acknowledged);
     // Schedule closing after a normal trip defers automatic restoration.
     trip(); scheduleAllowed = false; cooldown();
     assert(overheatLatched && starts == 5);
@@ -155,33 +159,40 @@ int main() {
     // Failed capture restart must retain the persisted shutdown and retry budget.
     trip(); restartOk = false; cooldown();
     assert(overheatLatched && flash.latched && !rtspServerEnabled);
-    restartOk = true; cooldown();
+    assert(thermalRecovery.captureRestartFailed() && thermalRecovery.remainingSec(nowMs) == 0);
+    const int attemptsAfterFailure = restartAttempts;
+    restartOk = true; sample(70);
+    assert(overheatLatched && restartAttempts == attemptsAfterFailure);
+    cooldown();
     assert(!overheatLatched && captureRunning && rtspServerEnabled);
     // Manual recovery also keeps the event if capture cannot restart.
     sample(90); restartOk = false; cooldown();
-    assert(!acknowledgeThermalShutdown() && overheatLatched && flash.latched);
-    restartOk = true; cooldown();
-    assert(acknowledgeThermalShutdown() && captureRunning && !overheatLatched);
+    assert(acknowledgeThermalShutdown() == Result::CaptureRestartFailed && overheatLatched && flash.latched);
+    assert(thermalRecovery.captureRestartFailed() && thermalRecovery.remainingSec(nowMs) == 0);
+    assert(thermalRecovery.canAcknowledge(nowMs));
+    restartOk = true;
+    assert(acknowledgeThermalShutdown() == Result::Acknowledged && captureRunning && !overheatLatched);
+    assert(!thermalRecovery.captureRestartFailed());
     sample(90); sample(NAN);
-    assert(overheatLatched && overheatSensorFault && !acknowledgeThermalShutdown());
+    assert(overheatLatched && overheatSensorFault && acknowledgeThermalShutdown() == Result::CoolingRequired);
     overheatProtectionEnabled = false;
     sample(NAN);
     assert(overheatLatched && !captureRunning); // OFF itself does not clear the latch.
     otaInProgress = true;
-    assert(!acknowledgeThermalShutdown()); // An active update still owns capture.
+    assert(acknowledgeThermalShutdown() == Result::UpdateInProgress); // An active update still owns capture.
     otaInProgress = false;
     restartOk = false;
-    assert(!acknowledgeThermalShutdown() && flash.latched && !captureRunning);
+    assert(acknowledgeThermalShutdown() == Result::CaptureRestartFailed && flash.latched && !captureRunning);
     restartOk = true;
     auto lastReason = overheatLastReason;
-    assert(acknowledgeThermalShutdown() && captureRunning && rtspServerEnabled);
+    assert(acknowledgeThermalShutdown() == Result::Acknowledged && captureRunning && rtspServerEnabled);
     assert(!flash.latched && !flash.notice && flash.count == 0);
     assert(overheatLastReason == lastReason); // Keep diagnosis after manual override.
     overheatProtectionEnabled = true;
     sample(90);
-    assert(overheatLatched && !acknowledgeThermalShutdown());
+    assert(overheatLatched && acknowledgeThermalShutdown() == Result::CoolingRequired);
     overheatProtectionEnabled = false; scheduleAllowed = false;
-    assert(acknowledgeThermalShutdown() && !rtspServerEnabled);
+    assert(acknowledgeThermalShutdown() == Result::Acknowledged && !rtspServerEnabled);
     // Recording gets the same trip/cooldown/retry policy without an RTSP server
     // and without being gated by a Streaming schedule.
     thermalRecovery = ThermalRecovery{}; overheatLatched=false;
@@ -192,15 +203,15 @@ int main() {
     cooldown();assert(!overheatLatched&&recordingResumes==1&&recording::active&&!rtspServerEnabled);
     trip();cancelThermalResume();cooldown();
     assert(overheatLatched&&!recording::pending&&recordingResumes==1);
-    assert(acknowledgeThermalShutdown()&&recordingResumes==1&&!rtspServerEnabled);
+    assert(acknowledgeThermalShutdown() == Result::Acknowledged && recordingResumes==1&&!rtspServerEnabled);
     recording::active=true;trip();cooldown();
     assert(recordingResumes==2&&!overheatLatched);
     trip();cooldown();assert(!overheatLatched&&recordingResumes==3);
     trip();cooldown();assert(overheatLatched&&flash.manualBlocked&&recordingResumes==3);
-    assert(acknowledgeThermalShutdown()&&recordingResumes==4);
+    assert(acknowledgeThermalShutdown() == Result::Acknowledged && recordingResumes==4);
     overheatAutoResumeEnabled=false;trip();cooldown();
     assert(overheatLatched&&recordingResumes==4);
-    assert(acknowledgeThermalShutdown()&&recordingResumes==5);
+    assert(acknowledgeThermalShutdown() == Result::Acknowledged && recordingResumes==5);
 }
 '''
         self.compile_run(code)

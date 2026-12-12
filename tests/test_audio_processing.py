@@ -41,13 +41,13 @@ int main() {
 }
 ''')
 
-    def test_actual_c5_reserve_selection_boot_reconfigure_and_exhaustion(self):
+    def test_actual_reserve_selection_boot_reconfigure_and_exhaustion(self):
         source = firmware_source(ROOT)
         start = source.index('    const size_t requested =', source.index('bool startAudioProducer() {'))
         end = source.index('    audioRingBuffer = createInternalAudioRing', start)
-        for c5 in (False, True):
-            with self.subTest(c5=c5):
-                self.native(('#define CONFIG_IDF_TARGET_ESP32C5 1\n' if c5 else '') + r'''
+        for chip in ('C3', 'C5', 'C6'):
+            with self.subTest(chip=chip):
+                self.native(f'#define CONFIG_IDF_TARGET_ESP32{chip} 1\n' + r'''
 #include "AudioReserve.h"
 #include <cassert>
 #include <cstdint>
@@ -74,7 +74,7 @@ int main(){
  assert(choose()==16384); // Original boot-loop report, I2S and PDM share this path.
  heapFreeTest=90*1024;
  assert(choose()==16384); // Reconfiguration with an existing network client.
- const size_t required=16384+audioreserve::kC5MinimumHeapMargin+
+ const size_t required=16384+audioreserve::kMinimumHeapMargin+
      audioreserve::kProducerStackBytes+audioreserve::kAllocationOverhead;
  heapFreeTest=required;
  assert(choose()==16384);
@@ -84,8 +84,27 @@ int main(){
  assert(choose()==0); // Fragmentation must still reject the allocation.
  heapLargestTest=80*1024; currentBufferSize=8192;
  assert(choose()==0); // Never shrink below four complete capture chunks.
+#elif defined(CONFIG_IDF_TARGET_ESP32C3)
+ assert(choose()==16384);
+ // Issue #73: after reboot and two in-place thermal restart attempts.
+ heapFreeTest=93612; heapLargestTest=81908;
+ assert(choose()==16384);
+ heapFreeTest=87796; heapLargestTest=38900;
+ assert(choose()==12288);
+ heapFreeTest=87836;
+ assert(choose()==12288);
+ const size_t required=12288+audioreserve::kMinimumHeapMargin+
+     audioreserve::kProducerStackBytes+audioreserve::kAllocationOverhead;
+ heapFreeTest=required;
+ assert(choose()==12288);
+ heapFreeTest=required-1;
+ assert(choose()==0);
+ heapFreeTest=87796; heapLargestTest=12288+audioreserve::kAllocationOverhead-1;
+ assert(choose()==0);
+ heapLargestTest=38900; currentBufferSize=2048;
+ assert(choose()==0); // Four chunks need 16 KiB even in the fallback.
 #else
- assert(choose()==0); // C3/S3/C6 retain the existing 80 KiB policy.
+ assert(choose()==0); // C6 retains the existing 80 KiB policy.
 #endif
  heapFreeTest=0; heapLargestTest=0;
  assert(choose()==0);

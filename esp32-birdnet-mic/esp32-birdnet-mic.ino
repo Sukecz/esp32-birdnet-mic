@@ -65,7 +65,7 @@ static bool recordingAutoStartPending = false;
 #include "FixedAudio.h"
 
 // ================== SETTINGS (ESP32 RTSP Mic for BirdNET-Go / BirdNET-Pi) ==================
-#define FW_VERSION "2.07"
+#define FW_VERSION "2.08"
 // Expose FW version as a global C string for WebUI/API
 const char* FW_VERSION_STR = FW_VERSION;
 // Build timestamp for diagnostics (compile time)
@@ -1081,18 +1081,24 @@ void cancelThermalResume() {
     persistOverheatNote();
 }
 
-bool acknowledgeThermalShutdown() {
-    if (otaInProgress) return false;
-    bool wasLatched = overheatLatched;
-    const ThermalRecoveryState saved = thermalRecovery.state;
-    if (!thermalRecovery.acknowledge(millis(), overheatProtectionEnabled)) return false;
+static bool restartThermalCapture() {
     overheatLatched = false;
-    if (wasLatched && !setup_i2s_driver()) {
-        thermalRecovery.state = saved;
-        overheatLatched = true;
-        simplePrintln("Thermal recovery: audio restart failed; shutdown retained.");
-        return false;
-    }
+    if (setup_i2s_driver()) return true;
+    overheatLatched = true;
+    thermalRecovery.noteRestartFailure(millis());
+    simplePrintln("Thermal recovery: audio restart failed; shutdown retained.");
+    return false;
+}
+
+ThermalAcknowledgeResult acknowledgeThermalShutdown() {
+    if (!thermalRecovery.state.notice) return ThermalAcknowledgeResult::NoNotice;
+    if (otaInProgress) return ThermalAcknowledgeResult::UpdateInProgress;
+    const uint32_t now = millis();
+    if (!thermalRecovery.canAcknowledge(now, overheatProtectionEnabled))
+        return ThermalAcknowledgeResult::CoolingRequired;
+    const bool wasLatched = overheatLatched;
+    if (wasLatched && !restartThermalCapture()) return ThermalAcknowledgeResult::CaptureRestartFailed;
+    thermalRecovery.acknowledge(now, overheatProtectionEnabled);
     overheatLockoutActive = false;
     overheatConsecutiveSamples = 0;
     // Preserve the last shutdown details for diagnosis after acknowledgement.
@@ -1104,7 +1110,7 @@ bool acknowledgeThermalShutdown() {
     }
     if (wasLatched && recording::mode() && recording::resumePending()) resumeRecordingAfterCooling();
     mqttPublishState(true);
-    return true;
+    return ThermalAcknowledgeResult::Acknowledged;
 }
 
 void recordOverheatTrip(float temp) {
@@ -1196,13 +1202,7 @@ void checkTemperature() {
     }
     if (thermalRecovery.canResume(millis(), overheatAutoResumeEnabled,
                                   overheatProtectionEnabled, recording::mode() || isStreamScheduleAllowedNow())) {
-        overheatLatched = false;
-        if (!setup_i2s_driver()) {
-            overheatLatched = true;
-            thermalRecovery.resetCooling();
-            simplePrintln("Thermal recovery: audio restart failed; shutdown retained.");
-            return;
-        }
+        if (!restartThermalCapture()) return;
         thermalRecovery.resume();
         overheatLockoutActive = false;
         overheatConsecutiveSamples = 0;

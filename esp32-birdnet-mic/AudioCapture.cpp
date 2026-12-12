@@ -475,7 +475,7 @@ static bool createPsramAudioRing(size_t requested) {
     // too: a client disconnected for the restart may still hold TCP buffers.
     if (!audioreserve::externalHeadroom(heap_caps_get_free_size(internal),
                                        heap_caps_get_largest_free_block(internal),
-                                       audioreserve::kC5MinimumHeapMargin)) return false;
+                                       audioreserve::kMinimumHeapMargin)) return false;
     if (heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < requested + 64 * 1024) return false;
     audioRingBuffer = xRingbufferCreateWithCaps(requested, RINGBUF_TYPE_BYTEBUF, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!audioRingBuffer) return false;
@@ -579,11 +579,16 @@ bool startAudioProducer() {
     const size_t chunkBytes = size_t(currentBufferSize) * sizeof(int16_t);
     audioRingBufferCapacityBytes = audioreserve::fit(requested,
         chunkBytes, heapFree, heapLargest);
-#if defined(CONFIG_IDF_TARGET_ESP32C5)
+#if defined(CONFIG_IDF_TARGET_ESP32C3) || defined(CONFIG_IDF_TARGET_ESP32C5)
     if (!audioRingBufferCapacityBytes) {
+#if defined(CONFIG_IDF_TARGET_ESP32C3)
+        constexpr size_t ringFloor = audioreserve::kC3LowMemoryRingBytes;
+#else
+        constexpr size_t ringFloor = audioreserve::kMinimumRingBytes;
+#endif
         audioRingBufferCapacityBytes = audioreserve::fit(
             audioreserve::minimumCapacity(requested, chunkBytes), chunkBytes,
-            heapFree, heapLargest, audioreserve::kC5MinimumHeapMargin);
+            heapFree, heapLargest, audioreserve::kMinimumHeapMargin, ringFloor);
         if (audioRingBufferCapacityBytes) {
             simplePrintln("Audio reserve: low RAM, using minimum reserve with 64 KiB Wi-Fi headroom.");
         }

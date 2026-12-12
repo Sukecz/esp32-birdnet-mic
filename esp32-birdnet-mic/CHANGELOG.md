@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.08 — 2026-12-12
+
+- **C3 thermal recovery:** use a smaller RTSP audio buffer when RAM is tight during an audio restart. Fixes the recovery failure reported in #73.
+- **Recovery feedback:** report audio restart failures separately from cooling and allow a manual retry while the device is still cool.
+
 ## 2.07 — 2026-11-08
 
 - **Recording:** choose WAV or lossless FLAC, with automatic file splitting and conservative storage estimates.

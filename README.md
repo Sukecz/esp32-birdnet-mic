@@ -15,8 +15,8 @@ to BirdNET-Go, BirdNET-Pi, VLC or ffmpeg; **Recording** saves WAV or lossless FL
 card, even away from your home Wi-Fi. Use **Listen** for a quick sound check in either mode.
 Bird identification runs on the receiving computer, not on the ESP32.
 
-> **Firmware 2.07** — Lossless FLAC recording, safer full-card shutdown and simpler Recording controls.
-> [What’s new in 2.07](release-notes/2.07.md).
+> **Firmware 2.08** — More reliable audio recovery after thermal shutdown.
+> [What’s new in 2.08](release-notes/2.08.md).
 
 **[Boards](#supported-boards) · [Quick start](#quick-start) · [Modes](#streaming-and-recording) · [Battery](#battery) · [Features](#features) · [Wiring](#microphones-and-wiring) · [Help](#everyday-use-and-troubleshooting)**
 
